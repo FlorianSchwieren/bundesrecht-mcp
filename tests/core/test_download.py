@@ -140,6 +140,18 @@ class TestRobotRules:
         assert rules.is_allowed('https://a.org/x/y.pdf.txt')
 
 
+def test_form_is_posted_and_headers_sent(tmp_path):
+    downloader, session, _ = make_downloader({URL: [FakeResponse(body=b'ok')]})
+    result = downloader.download(URL,
+                                 str(tmp_path / 'a'),
+                                 form={'name': 'x'},
+                                 headers={'username': 'secret'})
+    assert result.status == download.STATUS_DOWNLOADED
+    assert session.forms == [(URL, {'name': 'x'})]
+    assert session.requested(URL)[0]['username'] == 'secret'
+    assert 'secret' not in repr(result)
+
+
 class TestSnapshot:
 
     def test_fetch_records_provenance_and_resumes(self, tmp_path):
@@ -251,3 +263,33 @@ class TestSnapshot:
         snap = snapshot.Snapshot(str(tmp_path), downloader)
         assert snap.fetch(URL, 'data.csv') == download.STATUS_FAILED
         assert snap.summary()['problems'][0]['url'] == URL
+
+    def test_form_is_recorded_but_headers_are_not(self, tmp_path):
+        downloader, _, _ = make_downloader({URL: [FakeResponse(body=b'abc')]})
+        snap = snapshot.Snapshot(str(tmp_path), downloader)
+        snap.fetch(URL, 'a.json', form={'name': 'x'}, headers={'key': 'secret'})
+        snap.summary()
+        text = (tmp_path / 'snapshot.json').read_text()
+        assert 'secret' not in text
+        assert json.loads(text)['files']['a.json']['form'] == {'name': 'x'}
+
+    def test_previous_file_is_reused_only_for_the_same_form(self, tmp_path):
+        downloader, _, _ = make_downloader({URL: [FakeResponse(body=b'abc')]})
+        first = snapshot.Snapshot(str(tmp_path / 'one'), downloader)
+        first.fetch(URL, 'a.json', form={'name': 'x'})
+        first.summary()
+        snap = snapshot.Snapshot(str(tmp_path / 'two'),
+                                 downloader,
+                                 previous_dir=str(tmp_path / 'one'))
+        assert not snap.reuse_previous(URL, 'a.json', form={'name': 'y'})
+        assert snap.reuse_previous(URL, 'a.json', form={'name': 'x'})
+
+    def test_discard_removes_file_and_can_report_it(self, tmp_path):
+        downloader, _, _ = make_downloader({URL: [FakeResponse(body=b'{}')]})
+        snap = snapshot.Snapshot(str(tmp_path), downloader)
+        snap.fetch(URL, 'a.zip')
+        snap.discard('a.zip', 'Not a zip file')
+        summary = snap.summary()
+        assert not (tmp_path / 'a.zip').exists()
+        assert summary['files'] == 0 and summary['num_bytes'] == 0
+        assert summary['problems'][0]['error'] == 'Not a zip file'

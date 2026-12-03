@@ -13,6 +13,10 @@ The Downloader adds the following to a plain HTTP request:
 
 Only https URLs are accepted. Files are stored as served and never extracted or
 executed.
+
+Some APIs take their parameters as a POST form and a key in a request header.
+download() sends a form as POST; extra headers are sent but never logged or
+returned, so a key stays out of logs and snapshot records.
 """
 
 import hashlib
@@ -136,7 +140,9 @@ class Downloader:
                  output_path: str,
                  max_bytes: int | None = None,
                  etag: str = '',
-                 last_modified: str = '') -> DownloadResult:
+                 last_modified: str = '',
+                 form: dict[str, str] | None = None,
+                 headers: dict[str, str] | None = None) -> DownloadResult:
         """Downloads a URL to a file.
 
         Args:
@@ -145,6 +151,8 @@ class Downloader:
           max_bytes: Maximum file size. A larger file is discarded.
           etag: ETag of an earlier copy, to skip an unchanged file.
           last_modified: Last-Modified of an earlier copy, for the same purpose.
+          form: Parameters sent as a POST form (urlencoded); None sends a GET.
+          headers: Extra request headers, such as an API key. Never logged.
 
         Returns:
           A DownloadResult. Failures are reported in the result and don't raise,
@@ -154,13 +162,13 @@ class Downloader:
             return DownloadResult(url, STATUS_FAILED, error='URL is not https')
         if not self.is_allowed(url):
             return DownloadResult(url, STATUS_BLOCKED_BY_ROBOTS)
-        conditional_headers = {}
+        extra_headers = dict(headers or {})
         if etag:
-            conditional_headers['If-None-Match'] = etag
+            extra_headers['If-None-Match'] = etag
         if last_modified:
-            conditional_headers['If-Modified-Since'] = last_modified
+            extra_headers['If-Modified-Since'] = last_modified
         try:
-            response = self._request_with_retries(url, conditional_headers)
+            response = self._request_with_retries(url, extra_headers, form)
             try:
                 if response.status_code == 304:
                     return DownloadResult(url,
@@ -177,7 +185,10 @@ class Downloader:
             return DownloadResult(url, STATUS_FAILED, error=str(e)[:500])
 
     def _request_with_retries(
-            self, url: str, extra_headers: dict[str, str]) -> requests.Response:
+            self,
+            url: str,
+            extra_headers: dict[str, str],
+            form: dict[str, str] | None = None) -> requests.Response:
         """Returns the streaming response, retrying temporary failures."""
         host = urllib.parse.urlsplit(url).netloc
         headers = {
@@ -190,10 +201,17 @@ class Downloader:
         while True:
             self._wait_for_host(host)
             try:
-                response = self._session.get(url,
-                                             headers=headers,
-                                             stream=True,
-                                             timeout=self._timeout_secs)
+                if form is None:
+                    response = self._session.get(url,
+                                                 headers=headers,
+                                                 stream=True,
+                                                 timeout=self._timeout_secs)
+                else:
+                    response = self._session.post(url,
+                                                  data=form,
+                                                  headers=headers,
+                                                  stream=True,
+                                                  timeout=self._timeout_secs)
                 if (response.status_code not in _RETRYABLE_HTTP_CODES or
                         attempt >= self._retries):
                     return response

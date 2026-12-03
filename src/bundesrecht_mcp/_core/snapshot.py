@@ -119,12 +119,19 @@ class Snapshot:
             raise ValueError(f'Unsafe output path: {output}')
         return path
 
-    def fetch(self, url: str, output: str) -> str:
+    def fetch(self,
+              url: str,
+              output: str,
+              form: dict[str, str] | None = None,
+              headers: dict[str, str] | None = None) -> str:
         """Downloads a URL into the snapshot unless it is already there.
 
         Args:
           url: The URL to download.
           output: Path of the file relative to the snapshot folder.
+          form: Parameters sent as a POST form, recorded with the file. Never
+            put a key here.
+          headers: Extra request headers, such as an API key; not recorded.
 
         Returns:
           The status: STATUS_EXISTING, STATUS_LIMIT_REACHED or a download status.
@@ -137,13 +144,15 @@ class Snapshot:
         remaining = None
         if self._max_bytes is not None:
             remaining = self._max_bytes - self.total_bytes()
-        previous = self._get_previous(url, output)
+        previous = self._get_previous(url, output, form)
         result = self._downloader.download(
             url,
             path,
             max_bytes=remaining,
             etag=previous.get('etag', '') if previous else '',
-            last_modified=previous.get('last_modified', '') if previous else '')
+            last_modified=previous.get('last_modified', '') if previous else '',
+            form=form,
+            headers=headers)
         if result.status == download.STATUS_NOT_MODIFIED and previous is None:
             result = result._replace(
                 status=download.STATUS_FAILED,
@@ -153,16 +162,18 @@ class Snapshot:
             self._record(output, {**previous, 'retrieved_at': _now()})
         elif result.status == download.STATUS_DOWNLOADED:
             self._new_files += 1
-            self._record(
-                output, {
-                    'url': url,
-                    'retrieved_at': _now(),
-                    'num_bytes': result.num_bytes,
-                    'sha256': result.sha256,
-                    'content_type': result.content_type,
-                    'last_modified': result.last_modified,
-                    'etag': result.etag,
-                })
+            entry = {
+                'url': url,
+                'retrieved_at': _now(),
+                'num_bytes': result.num_bytes,
+                'sha256': result.sha256,
+                'content_type': result.content_type,
+                'last_modified': result.last_modified,
+                'etag': result.etag,
+            }
+            if form is not None:
+                entry['form'] = dict(form)
+            self._record(output, entry)
         else:
             logger.warning('%s: %s %s', result.status, url, result.error)
             self._problems[output] = {
@@ -170,6 +181,8 @@ class Snapshot:
                 'status': result.status,
                 'error': result.error,
             }
+            if form is not None:
+                self._problems[output]['form'] = dict(form)
         if time.monotonic() - self._last_save >= _SAVE_INTERVAL_SECS:
             self.save()
         return result.status
@@ -177,7 +190,8 @@ class Snapshot:
     def reuse_previous(self,
                        url: str,
                        output: str,
-                       max_age_days: float | None = None) -> bool:
+                       max_age_days: float | None = None,
+                       form: dict[str, str] | None = None) -> bool:
         """Takes a file over from the previous snapshot without a request.
 
         For sources that ignore conditional requests but say elsewhere when a
@@ -191,6 +205,7 @@ class Snapshot:
           max_age_days: Refuse files downloaded longer ago than this, so a
             source without reliable change signals is fully refreshed now and
             then.
+          form: The POST form the file was downloaded with; must match too.
 
         Returns:
           True if the file is in this snapshot now, False if it must be fetched.
@@ -198,7 +213,7 @@ class Snapshot:
         path = self.get_output_path(output)
         if output in self._files and os.path.exists(path):
             return True
-        previous = self._get_previous(url, output)
+        previous = self._get_previous(url, output, form)
         if previous is None:
             return False
         if max_age_days is not None:
@@ -211,14 +226,44 @@ class Snapshot:
         self._record(output, {**previous, 'checked_at': _now()})
         return True
 
+    def discard(self, output: str, problem: str = '') -> None:
+        """Removes a file this run stored, such as an error message that an
+        API sent with status 200.
+
+        Args:
+          output: Path of the file relative to the snapshot folder.
+          problem: If given, the file is reported as a problem with this error.
+        """
+        path = self.get_output_path(output)
+        entry = self._files.pop(output, None)
+        if entry is not None:
+            self._total_bytes -= entry['num_bytes']
+        if os.path.exists(path):
+            os.remove(path)
+        if problem:
+            self._problems[output] = {
+                'url': entry['url'] if entry else '',
+                'status': download.STATUS_FAILED,
+                'error': problem,
+            }
+            if entry and 'form' in entry:
+                self._problems[output]['form'] = entry['form']
+
     def previous_record(self, output: str) -> dict[str, Any] | None:
         """Returns the previous snapshot's record of a file, if it has one."""
         return self._previous['files'].get(output)
 
-    def _get_previous(self, url: str, output: str) -> dict[str, Any] | None:
-        """Returns the previous snapshot's record of a file it still holds."""
+    def _get_previous(
+            self,
+            url: str,
+            output: str,
+            form: dict[str, str] | None = None) -> dict[str, Any] | None:
+        """Returns the previous snapshot's record of a file it still holds,
+        if it was downloaded with the same request."""
         previous = self._previous['files'].get(output)
         if (previous is None or previous.get('url') != url or
+                previous.get('form')
+                != (dict(form) if form is not None else None) or
                 self._previous_dir is None or
                 not os.path.exists(os.path.join(self._previous_dir, output))):
             return None

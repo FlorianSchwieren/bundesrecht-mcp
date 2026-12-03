@@ -30,6 +30,7 @@ class FakeSession:
     def __init__(self, responses):
         self.responses = responses
         self.requests = []
+        self.forms = []
 
     def get(self, url, headers=None, **_):
         self.requests.append((url, headers or {}))
@@ -37,6 +38,10 @@ class FakeSession:
         if not queue:
             return FakeResponse(404)
         return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def post(self, url, data=None, headers=None, **kwargs):
+        self.forms.append((url, data))
+        return self.get(url, headers=headers, **kwargs)
 
     def requested(self, url):
         return [h for u, h in self.requests if u == url]
