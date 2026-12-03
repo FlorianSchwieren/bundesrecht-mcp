@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bundesrecht-mcp"
+version = "0.1.0"
+description = "Unofficial MCP server for German federal law from gesetze-im-internet.de, with dated snapshots and full-text search."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = [
+  # dependencies of _core
+  "mcp>=2.3,<3",
+  "requests>=2.32",
+  "defusedxml>=0.7",
+  "duckdb>=1.3",
+  # end of dependencies of _core
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "yapf>=0.40"]
+
+[project.scripts]
+bundesrecht-mcp = "bundesrecht_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bundesrecht_mcp = ["SOURCE.md"]
+
+[tool.yapf]
+based_on_style = "google"
+indent_width = 4
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
